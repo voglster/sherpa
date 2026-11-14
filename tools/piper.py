@@ -57,7 +57,16 @@ def require_secrets(vault: dict) -> tuple[str, str]:
             help=" && ".join(f"sherpa vault_manager set {key} '<value>'" for key in missing),
             usage=True,
         )
-    return vault["PIPER_WEBHOOK_URL"], vault["PIPER_WEBHOOK_AUTH"]
+    return vault["PIPER_WEBHOOK_URL"], header_value(vault["PIPER_WEBHOOK_AUTH"])
+
+
+def header_value(auth: str) -> str:
+    """The vault value pasted as a whole header line still means just its value."""
+    auth = auth.strip()
+    name, colon, value = auth.partition(":")
+    if colon and name.strip().lower() == "authorization":
+        return value.strip()
+    return auth
 
 
 def current_tmux_session() -> str | None:

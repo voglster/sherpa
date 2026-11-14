@@ -87,6 +87,19 @@ def test_posts_the_documented_payload_with_the_vault_auth_header(vault, webhook,
     assert_no_secrets(out, err)
 
 
+@pytest.mark.parametrize(
+    "pasted",
+    [f"Authorization: {SECRET_AUTH}", f"authorization:{SECRET_AUTH}", f"  {SECRET_AUTH}\n"],
+)
+def test_a_pasted_header_line_is_sent_as_just_its_value(vault, webhook, capsys, pasted):
+    vault(PIPER_WEBHOOK_URL=SECRET_URL, PIPER_WEBHOOK_AUTH=pasted)
+    calls, _ = webhook
+
+    run(["hello"], capsys)
+
+    assert calls[0]["headers"] == {"Authorization": SECRET_AUTH}
+
+
 def test_missing_keys_names_each_key_and_how_to_set_it(vault, webhook, capsys):
     vault(PIPER_WEBHOOK_AUTH=SECRET_AUTH)
     calls, _ = webhook
