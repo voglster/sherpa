@@ -12,9 +12,12 @@ secrets:
   - PIPER_WEBHOOK_URL
   - PIPER_WEBHOOK_AUTH
 usage: |
-  piper "<one-line summary>" [--session NAME] [--host HOST] [--kind done|blocked|error|fyi] [--json]
-  Posts {source, host, session, kind, message, ts} to Piper's webhook. Never blocks long:
+  piper "<one-line summary>" [--kind done|blocked|error|fyi] [--host HOST] [--session NAME] [--json]
+  Posts {source, host, session, cwd, kind, message, ts} to Piper's webhook. Never blocks long:
   a failed post warns on stderr and still exits 0.
+  The session resolves itself — don't pass --session. Inside tmux it is the real current tmux
+  session; outside tmux it is $LUMBERGH_SESSION, else the git repo (or directory) name of $PWD.
+  An explicit --session is only used inside tmux when tmux can't be asked.
   Vault keys (paste from the Grok Bot routine's Webhook URL and Authorization header fields):
     PIPER_WEBHOOK_URL    the routine's webhook URL
     PIPER_WEBHOOK_AUTH   the full Authorization header value
@@ -57,7 +60,16 @@ def require_secrets(vault: dict) -> tuple[str, str]:
             help=" && ".join(f"sherpa vault_manager set {key} '<value>'" for key in missing),
             usage=True,
         )
-    return vault["PIPER_WEBHOOK_URL"], vault["PIPER_WEBHOOK_AUTH"]
+    return vault["PIPER_WEBHOOK_URL"], header_value(vault["PIPER_WEBHOOK_AUTH"])
+
+
+def header_value(auth: str) -> str:
+    """The vault value pasted as a whole header line still means just its value."""
+    auth = auth.strip()
+    name, colon, value = auth.partition(":")
+    if colon and name.strip().lower() == "authorization":
+        return value.strip()
+    return auth
 
 
 def current_tmux_session() -> str | None:
@@ -73,6 +85,34 @@ def current_tmux_session() -> str | None:
     return result.stdout.strip() or None
 
 
+def git_root(cwd: Path) -> Path | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=1,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    top = result.stdout.strip()
+    return Path(top) if result.returncode == 0 and top else None
+
+
+def resolve_session(requested: str | None, cwd: Path) -> str:
+    """A label the caller can't get wrong.
+
+    Outside tmux, `tmux display -p '#S'` answers with the most recently attached
+    session — an unrelated one — so a caller-supplied name there is untrustworthy
+    and tmux is never consulted.
+    """
+    if os.environ.get("TMUX"):
+        return current_tmux_session() or requested or workspace_name(cwd)
+    return os.environ.get("LUMBERGH_SESSION") or workspace_name(cwd)
+
+
+def workspace_name(cwd: Path) -> str:
+    return (git_root(cwd) or cwd).name or str(cwd)
+
+
 def clip(message: str) -> str:
     message = " ".join(message.split())
     if len(message) <= MAX_MESSAGE_CHARS:
@@ -81,10 +121,12 @@ def clip(message: str) -> str:
 
 
 def build_payload(message: str, *, kind: str, session: str | None, host: str | None) -> dict:
+    cwd = Path.cwd()
     return {
         "source": SOURCE,
         "host": host or socket.gethostname(),
-        "session": session if session is not None else current_tmux_session(),
+        "session": resolve_session(session, cwd),
+        "cwd": str(cwd),
         "kind": kind,
         "message": clip(message),
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -115,7 +157,11 @@ def post(url: str, auth: str, payload: dict) -> int | None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="sherpa piper", description="Wake Piper with a short status note.")
     parser.add_argument("message", nargs="?", help="One-line, factual summary (no secrets, no diffs)")
-    parser.add_argument("--session", default=None, help="Session name (default: current tmux session)")
+    parser.add_argument(
+        "--session", default=None,
+        help="Fallback session name, used only inside tmux when tmux can't be asked "
+        "(default: resolved automatically — don't pass it)",
+    )
     parser.add_argument("--host", default=None, help="Host name (default: this machine)")
     parser.add_argument("--kind", choices=KINDS, default="fyi", help="done | blocked | error | fyi")
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of TOON")
