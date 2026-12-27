@@ -69,7 +69,7 @@ def deskeye(monkeypatch, tmp_path):
     monkeypatch.setattr(phone_camera, "PHOTO_DIR", tmp_path / "photos")
 
     store: dict[str, bytes] = {}
-    state = {"battery": 80, "freeBytes": 1000, "captures": 0}
+    state = {"battery": 80, "freeBytes": 1000, "captures": 0, "charging": True}
 
     def fail(code, message):
         return urllib.error.HTTPError("", code, "err", {}, io.BytesIO(json.dumps({"error": message}).encode()))
@@ -80,7 +80,12 @@ def deskeye(monkeypatch, tmp_path):
         if path != "/health" and query.get("t", [""])[0] != "testtoken":
             raise fail(401, "bad or missing token")
         if path == "/health":
-            return _FakeResponse(json.dumps({"ok": True, "battery": state["battery"], "freeBytes": state["freeBytes"]}).encode())
+            return _FakeResponse(json.dumps({"ok": True, "battery": state["battery"], "charging": state["charging"], "freeBytes": state["freeBytes"]}).encode())
+        if path == "/battery":
+            return _FakeResponse(json.dumps({
+                "percent": state["battery"], "charging": state["charging"], "status": "charging" if state["charging"] else "discharging",
+                "plugged": "usb" if state["charging"] else "unplugged", "health": "good", "temperatureC": 21.4, "voltageMv": 4389,
+            }).encode())
         if path == "/photo" and method == "POST":
             state["captures"] += 1
             pid = f"DESKEYE_{state['captures']}.jpg"
@@ -163,6 +168,21 @@ def test_the_request_carries_the_token():
     client.base, client.token = "http://10.0.0.9:8080", "secret123"
     assert "t=secret123" in client._url("/list")
     assert client._url("/list").startswith("http://10.0.0.9:8080/list?")
+
+
+def test_status_reports_charging_and_temperature(deskeye):
+    state = phone_camera.describe_phone()
+    assert state["battery_percent"] == 80
+    assert state["charging"] is True
+    assert state["temperature_c"] == 21.4
+    assert state["battery_health"] == "good"
+
+
+def test_status_shows_on_battery_when_unplugged(deskeye):
+    deskeye.state["charging"] = False
+    state = phone_camera.describe_phone()
+    assert state["charging"] is False
+    assert state["battery_status"] == "discharging"
 
 
 def test_missing_config_asks_for_the_secrets(monkeypatch, tmp_path, capsys):

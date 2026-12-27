@@ -164,6 +164,9 @@ class DeskEye:
     def health(self) -> dict:
         return json.loads(self._request("/health"))
 
+    def battery(self) -> dict:
+        return self._json("/battery")
+
     def capture(self, torch: bool) -> dict:
         return self._json("/photo", "POST", {"torch": "1"} if torch else None)
 
@@ -456,13 +459,24 @@ def describe_phone() -> dict:
     phone = DeskEye()
     health = phone.health()
     battery = health.get("battery", 0)
-    return {
+    detail = {}
+    try:
+        detail = phone.battery()
+    except PhoneError:
+        pass
+    state = {
         "connected": True,
         "host": phone.base,
         "battery_percent": battery,
+        "charging": health.get("charging", detail.get("charging")),
         "free_bytes": health.get("freeBytes"),
         "ready": battery >= MIN_BATTERY_PERCENT,
     }
+    if detail:
+        state["temperature_c"] = detail.get("temperatureC")
+        state["battery_health"] = detail.get("health")
+        state["battery_status"] = detail.get("status")
+    return state
 
 
 def cmd_home() -> None:
@@ -470,7 +484,8 @@ def cmd_home() -> None:
     print("description: Take a look at something on Jim's desk through the DeskEye phone.")
     try:
         state = describe_phone()
-        print(f"phone: {state['host']}, {state['battery_percent']}% battery, {'ready' if state['ready'] else 'not ready'}")
+        charge = "charging" if state.get("charging") else "on battery"
+        print(f"phone: {state['host']}, {state['battery_percent']}% ({charge}), {'ready' if state['ready'] else 'not ready'}")
     except PhoneError as error:
         print(f"phone: {error}")
     print("hint: sherpa phone_camera look")
